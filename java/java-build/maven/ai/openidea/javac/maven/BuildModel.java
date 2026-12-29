@@ -91,10 +91,10 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant
         implements ProjectExecutionListener, MojoExecutionListener {
     private static final String LAUNCH_TEST_JARS = "openidea.launch.testJars";
     private static final String SHADED_JARS = "openidea.build.shadedJars";
-    private static final String SHADE = "org.apache.maven.plugins:maven-shade-plugin";
-    private static final String JAR = "org.apache.maven.plugins:maven-jar-plugin";
-    private static final String COMPILER = "org.apache.maven.plugins:maven-compiler-plugin";
-    private static final String RESOURCES = "org.apache.maven.plugins:maven-resources-plugin";
+    static final String SHADE = "org.apache.maven.plugins:maven-shade-plugin";
+    static final String JAR = "org.apache.maven.plugins:maven-jar-plugin";
+    static final String COMPILER = "org.apache.maven.plugins:maven-compiler-plugin";
+    static final String RESOURCES = "org.apache.maven.plugins:maven-resources-plugin";
     private static final String ADD_TEST_SOURCE = "org.codehaus.mojo:build-helper-maven-plugin:add-test-source";
     /** Test phases before test-compile, which the prepare run doesn't reach. */
     private static final Set<String> TEST_GENERATE_PHASES = new HashSet<>(Arrays.asList(
@@ -242,6 +242,7 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant
     @Override public void beforeProjectLifecycleExecution(ProjectExecutionEvent event) throws LifecycleExecutionException {
         addTestCompile(event);
         addShadedJar(event);
+        LinkedUnpack.defer(event, workspace, plugins, buildPlugins);
     }
 
     // Maven gives the other projects the jar once this session packaged it. Nothing else bound to
@@ -402,7 +403,7 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant
      * {@code after:compile} and {@code generate-test-sources} as {@code test-sources}, and may add an order
      * ({@code after:compile[10]}).
      */
-    private static String phase(MojoExecution execution) {
+    static String phase(MojoExecution execution) {
         if (execution.getLifecyclePhase() == null) return "";
         String phase = execution.getLifecyclePhase().replaceAll("^(before|after|at):|\\[.*", "");
         return phase.equals("test-sources") || phase.equals("test-resources") ? "generate-" + phase : phase;
@@ -449,7 +450,7 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant
         return false;
     }
 
-    private static String goal(MojoExecution execution) {
+    static String goal(MojoExecution execution) {
         return execution.getGroupId() + ":" + execution.getArtifactId() + ":" + execution.getGoal();
     }
 
@@ -684,6 +685,10 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant
             if (failure != null && failure.getResult() != null && failure.getResult().getDependencyGraph() != null)
                 classpaths(failure.getResult().getDependencyGraph(), compile, runtime, test);
         }
+        Object linkedUnpack = project.getContextValue(LinkedUnpack.LINKED_UNPACK);
+        if (linkedUnpack != null) json.append(",\"linkedUnpack\":").append(value(linkedUnpack));
+        Map<String, String> projection = LinkedUnpack.jarProjection(project);
+        if (projection != null) json.append(",\"jarProjection\":").append(value(projection));
         json.append(",\"main\":");
         sourceSet(json, session, project, compilers.get("compile"), null, compile, runtime, problems);
         json.append(",\"test\":");
@@ -928,7 +933,7 @@ public final class BuildModel extends AbstractMavenLifecycleParticipant
     }
 
     /** The first of `names` that a field of the mojo (or its superclasses) has, read reflectively. */
-    private static Object get(Object target, String... names) {
+    static Object get(Object target, String... names) {
         for (String name : names) {
             for (Class<?> c = target.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
                 try {

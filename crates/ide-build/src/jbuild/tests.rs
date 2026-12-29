@@ -1,3 +1,5 @@
+mod linked;
+
 use super::*;
 use crate::BuildModel;
 use std::fs;
@@ -2420,6 +2422,29 @@ fn javac_options_join_annotation_processor_arguments() {
 }
 
 #[test]
+fn javac_options_isolate_self_registered_processors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let output = tmp.path().join("classes");
+    let mut set = SourceSet { output: output.clone(), ..Default::default() };
+    let options =
+        |set: &SourceSet| javac_options(set, &[output.clone(), "dependency.jar".into()], tmp.path(), Some(25), None);
+    assert!(!options(&set).contains(&"-processorpath".to_owned()));
+    let service = "META-INF/services/javax.annotation.processing.Processor";
+    write(&output, service, "proc.P");
+    let args = options(&set);
+    assert!(args.windows(2).any(|pair| pair == ["-processorpath", "dependency.jar"]));
+    let cp = args.windows(2).find(|pair| pair[0] == "-classpath").unwrap();
+    assert_eq!(std::env::split_paths(&cp[1]).next(), Some(output.clone()));
+    assert!(args.contains(&"-proc:full".to_owned()));
+    set.compiler = Some(CompilerConfig { processor_path: Some(vec!["explicit.jar".into()]), ..Default::default() });
+    assert!(options(&set).windows(2).any(|pair| pair == ["-processorpath", "explicit.jar"]));
+    set.compiler =
+        Some(CompilerConfig { compiler_args: vec!["--processor-path=custom.jar".into()], ..Default::default() });
+    assert!(!options(&set).contains(&"-processorpath".to_owned()));
+    assert_eq!(std::fs::read_to_string(output.join(service)).unwrap(), "proc.P");
+}
+
+#[test]
 fn javac_options_keep_class_path_processors_running_on_jdk_23() {
     let set = |release: Option<&str>, proc: Option<&str>, processor_path: Option<Vec<PathBuf>>| SourceSet {
         output: PathBuf::from("/o"),
@@ -3308,7 +3333,11 @@ fn standalone_pom(artifact: &str, version: &str, deps: &[&str]) -> String {
 /// `installed` POMs are put into that repository first, built from `CORE_JAR` as their sources.
 fn workspace(projects: &[(&str, String)], installed: &[String], files: &[(&str, &str)]) -> Option<Fixture> {
     let (home, mvn) = tools()?;
-    let user_repo = dirs::home_dir()?.join(".m2/repository");
+    // Optional read-only tail for developers whose Maven repository is non-default.
+    // The writable fixture repository remains private and is removed with the fixture.
+    let user_repo = std::env::var_os("OPENIDEA_TEST_MAVEN_REPOSITORY")
+        .map(PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|home| home.join(".m2/repository")))?;
     let tmp = tempfile::tempdir().unwrap();
     let root = ide_core::canonicalize(tmp.path()).unwrap();
     let repo = root.join(".repo");
@@ -3529,35 +3558,6 @@ fn a_launch_keeps_the_jar_of_a_linked_project_that_skips_its_main_compile() {
         "{:?}",
         built.messages
     );
-}
-
-#[test]
-fn a_prepare_run_that_needs_a_linked_jar_as_an_archive_falls_back_to_the_installed_jar() {
-    // `app` unpacks `core`'s jar while preparing: `core`'s classes folder is no archive.
-    let core = standalone_pom("core", "1.0-SNAPSHOT", &[]);
-    let app = standalone_pom("app", "1", &["core:1.0-SNAPSHOT"]).replace(
-        "</project>",
-        "<build><plugins><plugin><artifactId>maven-dependency-plugin</artifactId><version>3.8.1</version>\
-         <executions><execution><phase>generate-sources</phase><goals><goal>unpack</goal></goals><configuration>\
-         <artifactItems><artifactItem><groupId>t</groupId><artifactId>core</artifactId><version>1.0-SNAPSHOT</version>\
-         </artifactItem></artifactItems><outputDirectory>${project.build.directory}/unpacked</outputDirectory>\
-         </configuration></execution></executions></plugin></plugins></build></project>",
-    );
-    let projects = [("core", core.clone()), ("app", app)];
-    let Some(f) = workspace(&projects, &[core], &SOURCES) else { return };
-    let built = f.launch(false);
-    assert_eq!(built.failure, None, "{:?}", built.messages);
-    assert!(built.class_paths.iter().any(|p| is_installed_core(p)), "{:?}", built.class_paths);
-    assert_eq!(run_app(&built.class_paths), "jar");
-    // `app` doesn't use `core`'s outputs, so `core` is offered `app` once; after that, `app`'s
-    // fallback model is reused, not prepared twice on every launch.
-    f.launch(false);
-    assert_eq!(f.steps_of_launch(), Vec::<String>::new());
-    // A launch that reuses that model still says why.
-    f.events.lock().unwrap().clear();
-    f.launch(false);
-    let output = build_output_tail(&f.events.lock().unwrap());
-    assert!(output.contains("prepared again with the linked projects' installed jars"), "{output}");
 }
 
 #[test]
@@ -4061,6 +4061,7 @@ fn parallel_compilation_matches_sequential_outputs_byte_for_byte() {
                 &projects,
                 &outputs,
                 &force,
+                &ApiLogMemo::default(),
                 workers,
                 &cancel,
                 &|_| {},

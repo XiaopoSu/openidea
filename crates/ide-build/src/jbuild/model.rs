@@ -31,9 +31,33 @@ pub struct ProjectModel {
     pub test_generators: Vec<String>,
     #[serde(default)]
     pub problems: Vec<String>,
+    /// Native resource-only unpack goals deferred from Maven's prepare phase.
+    #[serde(default)]
+    pub linked_unpack: Vec<LinkedUnpack>,
+    /// Effective filters of an ordinary, untransformed main Maven JAR.
+    #[serde(default)]
+    pub jar_projection: Option<JarProjection>,
     /// The Gradle project path (`:`, `:app`); `None` for Maven.
     #[serde(default)]
     pub gradle_path: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkedUnpack {
+    pub coordinates: String,
+    pub output_directory: PathBuf,
+    pub includes: String,
+    pub excludes: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JarProjection {
+    pub archive: PathBuf,
+    pub pom: PathBuf,
+    pub includes: String,
+    pub excludes: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]

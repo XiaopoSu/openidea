@@ -62,6 +62,13 @@ public final class LinkedWorkspace implements WorkspaceReader {
         return file == null && open && isMissing(artifact) ? find(reactor, artifact) : file;
     }
 
+    /** Only native, unclassified workspace outputs are eligible for deferred resource unpack.
+     * An explicitly published artifact must continue to be consumed as the real archive. */
+    File nativeMain(String coordinates) {
+        if (packaged.containsKey(coordinates + "\tjar\t")) return null;
+        File[] files = linked().get(coordinates);
+        return files == null ? null : files[1];
+    }
     synchronized void session(RepositorySystemSession session) {
         this.session = session;
         packaged.clear();
@@ -70,7 +77,13 @@ public final class LinkedWorkspace implements WorkspaceReader {
             try {
                 for (String line : Files.readAllLines(new File(manifest).toPath(), StandardCharsets.UTF_8)) {
                     int at = line.lastIndexOf('\t');
-                    if (at > 0) packaged.put(line.substring(0, at), new File(line.substring(at + 1)));
+                    if (line.startsWith("#") && at < 0) continue;
+                    if (at <= 0) throw new IOException("Malformed workspace artifact entry");
+                    File file = new File(line.substring(at + 1));
+                    if (!file.isFile()) throw new IOException("Missing workspace artifact: " + file);
+                    String name = line.substring(0, at);
+                    File old = packaged.putIfAbsent(name, file);
+                    if (old != null && !old.equals(file)) throw new IOException("Ambiguous artifact: " + name);
                 }
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
@@ -133,6 +146,7 @@ public final class LinkedWorkspace implements WorkspaceReader {
     }
 
     @Override public List<String> findVersions(Artifact artifact) {
+        if (packaged.containsKey(key(artifact) + "\t" + artifact.getExtension() + "\t" + artifact.getClassifier())) return Collections.singletonList(artifact.getBaseVersion());
         File[] files = linked().get(key(artifact));
         return files != null && files[1] != null ? Collections.singletonList(artifact.getBaseVersion())
             : Collections.<String>emptyList();

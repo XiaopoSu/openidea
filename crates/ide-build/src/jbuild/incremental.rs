@@ -13,6 +13,9 @@
 use super::*;
 use std::collections::BTreeSet;
 
+mod api_memo;
+pub(super) use api_memo::ApiLogMemo;
+
 /// A file as a compilation left it: its stamp, and a fingerprint of its content.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 pub(super) struct Written {
@@ -142,6 +145,16 @@ pub(super) struct SetStamp {
 }
 
 impl SetStamp {
+    /// Only the names of changed invalidation fields (not their values), for debug logs.
+    pub fn debug_changed_fields(&self, other: &Self) -> Vec<&'static str> {
+        let mut fields = Vec::new();
+        macro_rules! check {
+            ($($field:ident),+ $(,)?) => { $(if self.$field != other.$field { fields.push(stringify!($field)); })+ };
+        }
+        check!(format, options, jvm_args, class_path, libraries, reactor, processor_path, java_home);
+        fields
+    }
+
     /// Whether only the libraries differ from `other`'s.
     pub fn same_but_libraries(&self, other: &SetStamp) -> bool {
         let with_libraries =
